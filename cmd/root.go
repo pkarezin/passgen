@@ -103,7 +103,7 @@ func runPasswordGenerator(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("password length must not exceed %d", maxLength)
 	}
 
-	// Get flag values (ignore errors as they have default values)
+	// Get flag values
 	noCap, _ := cmd.Flags().GetBool("no-capitalize")
 	noDigits, _ := cmd.Flags().GetBool("no-digits")
 	noSymbols, _ := cmd.Flags().GetBool("no-symbols")
@@ -119,30 +119,49 @@ func runPasswordGenerator(cmd *cobra.Command, args []string) error {
 	passOpt := pasgen.PasswordOptions{
 		Length:       length,
 		UseCapital:   !noCap,
-		UseLowercase: true, // Always include lowercase for better readability
+		UseLowercase: true,
 		UseDigits:    !noDigits,
 		UseSymbols:   !noSymbols,
 	}
 
 	// Validate that at least one character type is enabled
-	if !passOpt.UseCapital && !passOpt.UseLowercase && !passOpt.UseDigits && !passOpt.UseSymbols {
+	requiredTypes := 0
+	if passOpt.UseCapital {
+		requiredTypes++
+	}
+	if passOpt.UseLowercase {
+		requiredTypes++
+	}
+	if passOpt.UseDigits {
+		requiredTypes++
+	}
+	if passOpt.UseSymbols {
+		requiredTypes++
+	}
+
+	if requiredTypes == 0 {
 		return fmt.Errorf("at least one character type must be enabled")
 	}
 
-	// Build charset with options and exclusions
-	charset, err := pasgen.GenerateCharsetWithOptions(passOpt, exclude)
-	if err != nil {
-		return fmt.Errorf("failed to generate charset: %w", err)
-	}
-
-	// Validate that charset is not empty after exclusions
-	if len(charset) == 0 {
-		return fmt.Errorf("character set is empty after exclusions")
+	// Check that password length is sufficient for all required types
+	if length < requiredTypes {
+		return fmt.Errorf("password length (%d) is too short for %d required character types (minimum: %d)",
+			length, requiredTypes, requiredTypes)
 	}
 
 	// Generate and print password(s)
 	for i := 0; i < count; i++ {
-		password, err := pasgen.GeneratePasswordWithCharset(length, charset)
+		var password []byte
+		var err error
+
+		if exclude != "" {
+			// Use the function with exclusions and guarantees
+			password, err = pasgen.GeneratePasswordWithOptionsAndExclude(passOpt, exclude)
+		} else {
+			// Use the standard function with guarantees
+			password, err = pasgen.GeneratePasswordWithOptions(passOpt)
+		}
+
 		if err != nil {
 			return fmt.Errorf("failed to generate password: %w", err)
 		}

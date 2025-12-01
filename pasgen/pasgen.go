@@ -1,4 +1,3 @@
-// Package pasgen provides functionality for generating cryptographically secure random passwords.
 package pasgen
 
 import (
@@ -26,7 +25,22 @@ var (
 	ErrInvalidLength = errors.New("password length must be greater than 0")
 	// ErrEmptyCharset is returned when character set is empty
 	ErrEmptyCharset = errors.New("character set cannot be empty")
+	// ErrLengthTooShort is returned when password length is too short for required character types
+	ErrLengthTooShort = errors.New("password length is too short for required character types")
 )
+
+// randomInt returns a cryptographically secure random integer in the range [0, max).
+func randomInt(max int) (int, error) {
+	if max <= 0 {
+		return 0, errors.New("max must be greater than 0")
+	}
+
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+	if err != nil {
+		return 0, err
+	}
+	return int(n.Int64()), nil
+}
 
 // randomSymbol returns a cryptographically secure random character from the provided string.
 // It uses crypto/rand for secure random number generation.
@@ -35,11 +49,24 @@ func randomSymbol(symbols string) (byte, error) {
 		return 0, ErrEmptyCharset
 	}
 
-	max, err := rand.Int(rand.Reader, big.NewInt(int64(len(symbols))))
+	index, err := randomInt(len(symbols))
 	if err != nil {
 		return 0, err
 	}
-	return symbols[max.Int64()], nil
+	return symbols[index], nil
+}
+
+// shuffleBytes performs a Fisher-Yates shuffle on a byte slice using crypto/rand.
+// This ensures the password characters are randomly distributed.
+func shuffleBytes(data []byte) error {
+	for i := len(data) - 1; i > 0; i-- {
+		j, err := randomInt(i + 1)
+		if err != nil {
+			return err
+		}
+		data[i], data[j] = data[j], data[i]
+	}
+	return nil
 }
 
 // GeneratePassword creates a cryptographically secure random password of the specified length.
@@ -91,13 +118,45 @@ type PasswordOptions struct {
 	UseSymbols   bool
 }
 
+// countRequiredTypes returns the number of character types that are required.
+func (opts PasswordOptions) countRequiredTypes() int {
+	count := 0
+	if opts.UseCapital {
+		count++
+	}
+	if opts.UseLowercase {
+		count++
+	}
+	if opts.UseDigits {
+		count++
+	}
+	if opts.UseSymbols {
+		count++
+	}
+	return count
+}
+
 // GeneratePasswordWithOptions creates a password based on the provided options.
 // At least one character type must be enabled.
+// This function GUARANTEES that at least one character from each enabled type
+// will be present in the generated password [web:44][web:45][web:48].
 func GeneratePasswordWithOptions(opts PasswordOptions) ([]byte, error) {
 	if opts.Length <= 0 {
 		return nil, ErrInvalidLength
 	}
 
+	// Count how many character types are required
+	requiredTypes := opts.countRequiredTypes()
+	if requiredTypes == 0 {
+		return nil, ErrEmptyCharset
+	}
+
+	// Validate that password length is sufficient for all required types
+	if opts.Length < requiredTypes {
+		return nil, ErrLengthTooShort
+	}
+
+	// Build the full charset
 	charset := ""
 	if opts.UseCapital {
 		charset += capitalLetters
@@ -112,11 +171,62 @@ func GeneratePasswordWithOptions(opts PasswordOptions) ([]byte, error) {
 		charset += symbols
 	}
 
-	if len(charset) == 0 {
-		return nil, ErrEmptyCharset
+	// Create password slice
+	password := make([]byte, opts.Length)
+	position := 0
+
+	// Step 1: Guarantee at least one character from each required type
+	if opts.UseCapital {
+		char, err := randomSymbol(capitalLetters)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
 	}
 
-	return GeneratePasswordWithCharset(opts.Length, charset)
+	if opts.UseLowercase {
+		char, err := randomSymbol(letters)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	if opts.UseDigits {
+		char, err := randomSymbol(digits)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	if opts.UseSymbols {
+		char, err := randomSymbol(symbols)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	// Step 2: Fill remaining positions with random characters from full charset
+	for i := position; i < opts.Length; i++ {
+		char, err := randomSymbol(charset)
+		if err != nil {
+			return nil, err
+		}
+		password[i] = char
+	}
+
+	// Step 3: Shuffle the password to randomize position of guaranteed characters
+	if err := shuffleBytes(password); err != nil {
+		return nil, err
+	}
+
+	return password, nil
 }
 
 // buildCharset constructs a character set string based on password options.
@@ -177,4 +287,134 @@ func GenerateCharsetWithOptions(opts PasswordOptions, exclude string) (string, e
 	}
 
 	return filtered, nil
+}
+
+// GeneratePasswordWithOptionsAndExclude creates a password with guaranteed character types
+// and excluded characters. This combines the functionality of GeneratePasswordWithOptions
+// and character exclusion in a single function [web:45][web:47].
+func GeneratePasswordWithOptionsAndExclude(opts PasswordOptions, exclude string) ([]byte, error) {
+	if opts.Length <= 0 {
+		return nil, ErrInvalidLength
+	}
+
+	// Count required types
+	requiredTypes := opts.countRequiredTypes()
+	if requiredTypes == 0 {
+		return nil, ErrEmptyCharset
+	}
+
+	// Validate password length
+	if opts.Length < requiredTypes {
+		return nil, ErrLengthTooShort
+	}
+
+	// Build individual charsets with exclusions
+	buildFiltered := func(charset string) string {
+		if exclude == "" {
+			return charset
+		}
+		return strings.Map(func(r rune) rune {
+			if strings.ContainsRune(exclude, r) {
+				return -1
+			}
+			return r
+		}, charset)
+	}
+
+	var capitalFiltered, lettersFiltered, digitsFiltered, symbolsFiltered string
+	var fullCharset strings.Builder
+
+	if opts.UseCapital {
+		capitalFiltered = buildFiltered(capitalLetters)
+		if len(capitalFiltered) == 0 {
+			return nil, errors.New("all capital letters are excluded")
+		}
+		fullCharset.WriteString(capitalFiltered)
+	}
+
+	if opts.UseLowercase {
+		lettersFiltered = buildFiltered(letters)
+		if len(lettersFiltered) == 0 {
+			return nil, errors.New("all lowercase letters are excluded")
+		}
+		fullCharset.WriteString(lettersFiltered)
+	}
+
+	if opts.UseDigits {
+		digitsFiltered = buildFiltered(digits)
+		if len(digitsFiltered) == 0 {
+			return nil, errors.New("all digits are excluded")
+		}
+		fullCharset.WriteString(digitsFiltered)
+	}
+
+	if opts.UseSymbols {
+		symbolsFiltered = buildFiltered(symbols)
+		if len(symbolsFiltered) == 0 {
+			return nil, errors.New("all symbols are excluded")
+		}
+		fullCharset.WriteString(symbolsFiltered)
+	}
+
+	charset := fullCharset.String()
+	if len(charset) == 0 {
+		return nil, ErrEmptyCharset
+	}
+
+	// Create password
+	password := make([]byte, opts.Length)
+	position := 0
+
+	// Guarantee one character from each type
+	if opts.UseCapital {
+		char, err := randomSymbol(capitalFiltered)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	if opts.UseLowercase {
+		char, err := randomSymbol(lettersFiltered)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	if opts.UseDigits {
+		char, err := randomSymbol(digitsFiltered)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	if opts.UseSymbols {
+		char, err := randomSymbol(symbolsFiltered)
+		if err != nil {
+			return nil, err
+		}
+		password[position] = char
+		position++
+	}
+
+	// Fill remaining positions
+	for i := position; i < opts.Length; i++ {
+		char, err := randomSymbol(charset)
+		if err != nil {
+			return nil, err
+		}
+		password[i] = char
+	}
+
+	// Shuffle to randomize positions
+	if err := shuffleBytes(password); err != nil {
+		return nil, err
+	}
+
+	return password, nil
 }
