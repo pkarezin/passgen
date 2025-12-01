@@ -1,0 +1,15 @@
+# Compiled binaries
+/passgen
+/bin/
+
+# Test coverage
+coverage/
+*.out
+
+# Vendor directory (uncomment if using vendor)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
